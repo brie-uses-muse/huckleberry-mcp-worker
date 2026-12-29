@@ -22,9 +22,10 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
           ),
         end_time: z.string().optional(),
         duration_minutes: z.number().int().optional(),
+        notes: z.string().optional().describe("Free-text note for this sleep"),
       }),
     },
-    async ({ child_uid, start_time, end_time, duration_minutes }) => {
+    async ({ child_uid, start_time, end_time, duration_minutes, notes }) => {
       await hb.validateChild(child_uid);
 
       if (end_time == null && duration_minutes == null) {
@@ -61,7 +62,7 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
         duration: durationSec,
         offset: hb.offset(),
         end_offset: hb.offset(),
-        details: emptySleepDetails(),
+        details: emptySleepDetails(notes),
         lastUpdated: dbl(now),
       });
 
@@ -81,6 +82,7 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
         start_time: timestampToLocalIso(startTs, hb.tz),
         end_time: timestampToLocalIso(endTs, hb.tz),
         duration_minutes: Math.floor(durationSec / 60),
+        notes: notes ?? null,
         interval_id: id,
       });
     },
@@ -90,10 +92,14 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
     "start_sleep",
     {
       description:
-        "Begin a sleep tracking session (starts the timer for this child).",
-      inputSchema: z.object({ child_uid: z.string() }),
+        "Begin a sleep tracking session (starts the timer for this child). " +
+        "An optional note is stored on the timer and carried into the saved record on complete.",
+      inputSchema: z.object({
+        child_uid: z.string(),
+        notes: z.string().optional().describe("Free-text note for this sleep"),
+      }),
     },
-    async ({ child_uid }) => {
+    async ({ child_uid, notes }) => {
       await hb.validateChild(child_uid);
 
       const now = hb.nowSec();
@@ -106,7 +112,7 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
           local_timestamp: dbl(now),
           timerStartTime: dbl(now * 1000),
           uuid: shortId(),
-          details: emptySleepDetails(),
+          details: emptySleepDetails(notes),
         },
       });
 
@@ -197,10 +203,14 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
     "complete_sleep",
     {
       description:
-        "Complete the active sleep session and save it to the child's history.",
-      inputSchema: z.object({ child_uid: z.string() }),
+        "Complete the active sleep session and save it to the child's history. " +
+        "An optional note is merged into the timer's details, preserving any conditions or locations already set.",
+      inputSchema: z.object({
+        child_uid: z.string(),
+        notes: z.string().optional().describe("Free-text note for this sleep"),
+      }),
     },
-    async ({ child_uid }) => {
+    async ({ child_uid, notes }) => {
       await hb.validateChild(child_uid);
 
       const timer = await hb.getTimer("sleep", child_uid);
@@ -243,7 +253,12 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
         duration: durationSec,
         offset: hb.offset(),
         end_offset: hb.offset(),
-        details: timer.details ?? emptySleepDetails(),
+        // Merge, never replace: a note given at completion must not clobber
+        // conditions/locations (or an earlier note) already on the timer.
+        details:
+          notes != null
+            ? { ...(timer.details ?? emptySleepDetails()), notes }
+            : (timer.details ?? emptySleepDetails()),
         lastUpdated: dbl(now),
       });
 
@@ -270,6 +285,11 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
         message: `Sleep tracking completed and saved for child ${child_uid}`,
         start_time: timestampToLocalIso(startSec, hb.tz),
         duration_minutes: Math.floor(durationSec / 60),
+        notes:
+          notes ??
+          (typeof timer.details?.notes === "string"
+            ? timer.details.notes
+            : null),
         interval_id: id,
         timestamp: timestampToLocalIso(now, hb.tz),
       });
@@ -332,9 +352,19 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
         end,
       );
 
+      // Detail checkboxes are maps of flag -> bool; surface only the flags
+      // that are set, as readable name lists.
+      const setFlags = (flags: unknown): string[] =>
+        flags != null && typeof flags === "object"
+          ? Object.entries(flags as Record<string, unknown>)
+              .filter(([, v]) => v === true)
+              .map(([k]) => k)
+          : [];
+
       const result = intervals.map((i) => {
         const startTs = i.start as number;
         const duration = (i.duration as number) ?? 0;
+        const details = (i.details ?? {}) as Record<string, unknown>;
 
         return {
           interval_id: i.__id,
@@ -345,6 +375,11 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
             ? timestampToLocalIso(startTs + duration, hb.tz)
             : null,
           duration_minutes: Math.floor(duration / 60),
+          notes:
+            typeof details.notes === "string" ? details.notes : null,
+          start_sleep_condition: setFlags(details.startSleepCondition),
+          sleep_locations: setFlags(details.sleepLocations),
+          end_sleep_condition: setFlags(details.endSleepCondition),
         };
       });
 

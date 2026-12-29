@@ -411,9 +411,15 @@ export const TRACKERS = {
 
 export type TrackerType = keyof typeof TRACKERS;
 
-/** The all-false detail checkboxes the app attaches to every sleep record. */
-export function emptySleepDetails(): Record<string, unknown> {
+/**
+ * The all-false detail checkboxes the app attaches to every sleep record.
+ * A free-text note rides along as `details.notes` when one is given. The
+ * reference model (FirebaseSleepDetails) has notes as an optional field,
+ * absent when unset, so it is only added when provided.
+ */
+export function emptySleepDetails(notes?: string): Record<string, unknown> {
   return {
+    ...(notes != null ? { notes } : {}),
     startSleepCondition: {
       happy: false,
       longTimeToFallAsleep: false,
