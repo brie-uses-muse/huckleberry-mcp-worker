@@ -203,3 +203,5 @@ a record that no longer exists.
 ## License
 
 MIT
+
+Deploys automatically on push to main via GitHub Actions.
