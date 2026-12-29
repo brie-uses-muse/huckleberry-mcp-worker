@@ -16,25 +16,37 @@ client to log a nap.
 
 ## Tools
 
-All 23 tools from the Python server are implemented, plus `delete_record`,
-and solids, pumping, medicine and temperature tools ported from
-[`Woyken/py-huckleberry-api`](https://github.com/Woyken/py-huckleberry-api).
+53 tools. The original Python server's set, plus `delete_record`, and
+solids, pumping, medicine, temperature, potty and activity tools ported
+from [`Woyken/py-huckleberry-api`](https://github.com/Woyken/py-huckleberry-api),
+sleep/feeding notes, timer status, and `update_record`.
 
 | Area | Tools |
 | --- | --- |
 | Children | `list_children`, `get_child_name` |
 | Sleep | `log_sleep`, `start_sleep`, `pause_sleep`, `resume_sleep`, `complete_sleep`, `cancel_sleep`, `get_sleep_history` |
 | Feeding | `log_breastfeeding`, `log_bottle_feeding`, `start_breastfeeding`, `pause_feeding`, `resume_feeding`, `switch_feeding_side`, `complete_feeding`, `cancel_feeding`, `get_feeding_history` |
-| Diaper | `log_diaper`, `get_diaper_history` |
+| Diaper & potty | `log_diaper`, `log_potty`, `get_diaper_history` |
 | Growth | `log_growth`, `get_latest_growth`, `get_growth_history` |
 | Solids | `list_solids_curated_foods`, `list_solids_custom_foods`, `create_solids_custom_food`, `log_solids`, `get_solids_history` |
 | Pumping | `log_pump`, `start_pump`, `pause_pump`, `resume_pump`, `complete_pump`, `cancel_pump`, `get_pump_history` |
 | Medicine | `list_medicine_types`, `create_medicine_type`, `log_medicine`, `get_medicine_history` |
 | Temperature | `log_temperature`, `get_temperature_history` |
-| Records | `delete_record` |
+| Activities | `log_activity`, `start_activity`, `pause_activity`, `resume_activity`, `complete_activity`, `cancel_activity`, `switch_activity`, `get_activity_history` |
+| Timers | `get_timer_status` |
+| Records | `delete_record`, `update_record` |
+
+Notes round-trip on sleep (`details.notes`), feeding, diaper/potty, solids,
+pump, medicine, temperature and activity records. Bottle types are the
+app's stored strings: Formula, Breast Milk, Cow Milk, Goat Milk, Soy Milk,
+Tube Feeding, Other (plus legacy Mixed). Activity modes: bath, tummyTime,
+storyTime, screenTime, skinToSkin, outdoorPlay, indoorPlay, brushTeeth.
+Potty results: satButDry, wentPotty, accident.
 
 Every history tool reports each record's `interval_id`, which is what
-`delete_record` takes.
+`delete_record` and `update_record` take. `update_record` edits a
+whitelisted set of fields per record kind (times, durations, amounts,
+notes, and similar) and refuses anything else.
 
 ## Fixes relative to the Python server
 
@@ -92,6 +104,20 @@ Deploy:
 ```bash
 npm run deploy
 ```
+
+### Auto-deploy on push
+
+This fork deploys itself: `.github/workflows/deploy.yml` runs on every push
+to `main` (typecheck, then `wrangler deploy`). It needs two repository
+secrets under Settings → Secrets and variables → Actions:
+
+- `CLOUDFLARE_API_TOKEN` — a Cloudflare API token with Workers Scripts Edit
+  on the account (the "Edit Cloudflare Workers" template works; the zone
+  policy can be dropped for a workers.dev-only setup)
+- `CLOUDFLARE_ACCOUNT_ID` — the account id from the dashboard
+
+Worker secrets (`HUCKLEBERRY_*`, `MCP_*`) are separate and stay in
+Cloudflare; deploys do not touch them.
 
 ## Authentication
 
@@ -174,7 +200,7 @@ Nested starts cannot be filtered server-side, so batch documents are fetched
 whole and filtered in the Worker. Records report which shape they came from via
 `is_multi_entry`.
 
-## Deleting records
+## Deleting and editing records
 
 The Python server had no delete, and the received wisdom was that the backend
 did not allow one. It does: a `DELETE` on the document path returns 200. What
@@ -188,20 +214,30 @@ field of their parent.
 
 Deleting also repoints `prefs.last*` at the newest surviving record. The app
 reads those pointers directly, so a delete without the repoint leaves it showing
-a record that no longer exists.
+a record that no longer exists. `update_record` repoints the same way after an
+edit, per feed mode, diaper vs potty, and activity mode.
 
 ## Known limitations
 
+- **Unofficial backend.** This talks to Huckleberry's private Firebase
+  backend, reverse-engineered by the projects it ports. It can break
+  without warning if Huckleberry changes its internals. Account data in
+  the app is unaffected either way.
+- **Milestones are not supported.** No reference implementation exposes
+  them.
 - **Deletes are permanent.** There is no undo. Confirm with a history query
-  before calling `delete_record`.
-- **`start_sleep` does not guard against an already-running timer.** The Python
-  server documented that it would fail in that case but never checked; the
-  behaviour is preserved here rather than silently changed.
-- **Notes do not round-trip into sleep records.** The `details` field is a fixed
-  structure of checkboxes, not free text.
+  before calling `delete_record`. `update_record` is likewise immediate;
+  it only accepts whitelisted fields per record kind.
+- **Timers do not all guard against doubles.** Check `get_timer_status`
+  before starting a timer; starting a second sleep/feed/pump timer can
+  overwrite the running one. Activity timers do guard: a second mode
+  requires `switch_activity`.
+- **Secondary caregiver accounts see no children** through this backend
+  path; the Worker secrets need the main account that owns the child
+  profiles.
+- **Times** are interpreted in `HUCKLEBERRY_TIMEZONE` for naive datetimes.
 
 ## License
 
 MIT
 
-Deploys automatically on push to main via GitHub Actions.

@@ -9,6 +9,7 @@
  *   diaper/{childUid}                -> { prefs },        intervals/{id}
  *   health/{childUid}                -> { prefs },        data/{id}, types/{id}
  *   pump/{childUid}                  -> { timer, prefs }, intervals/{id}
+ *   activities/{childUid}            -> { timer: {mode: entry}, prefs }, intervals/{id}
  *   types/{childUid}                 -> { available_types }, custom/{id}
  *
  * Durations and timestamps in interval documents are seconds.
@@ -237,11 +238,182 @@ export class Huckleberry {
    * Batched entries carry no top-level `start` and so cannot win this query;
    * the pointer is a convenience, not the source of truth.
    */
-  private async refreshLastPointer(
+  /** Read one record by interval_id, including batched entries. */
+  async getRecord(
+    type: TrackerType,
+    childUid: string,
+    recordId: string,
+  ): Promise<Record<string, any> | null> {
+    const { collection, sub } = TRACKERS[type];
+    if (recordId.includes("#")) {
+      const [docId, entryKey] = recordId.split("#");
+      const doc = await this.db.getDoc(
+        `${collection}/${childUid}/${sub}/${docId}`,
+      );
+      const entry = (doc?.data as Record<string, any> | undefined)?.[entryKey];
+      return entry && typeof entry === "object" ? entry : null;
+    }
+    return this.db.getDoc(`${collection}/${childUid}/${sub}/${recordId}`);
+  }
+
+  /**
+   * Apply field updates to one record. Keys are segment arrays relative to
+   * the record (e.g. ["details", "notes"]); batched entries are addressed
+   * under their parent document's `data` map.
+   */
+  async updateRecordFields(
+    type: TrackerType,
+    childUid: string,
+    recordId: string,
+    updates: Array<{
+      segments: string[];
+      value: unknown;
+    }>,
+  ): Promise<void> {
+    const { collection, sub } = TRACKERS[type];
+    if (recordId.includes("#")) {
+      const [docId, entryKey] = recordId.split("#");
+      await this.db.updateDocSegments(
+        `${collection}/${childUid}/${sub}/${docId}`,
+        updates.map((u) => ({
+          segments: ["data", entryKey, ...u.segments],
+          value: u.value as never,
+        })),
+      );
+    } else {
+      await this.db.updateDocSegments(
+        `${collection}/${childUid}/${sub}/${recordId}`,
+        updates.map((u) => ({ segments: u.segments, value: u.value as never })),
+      );
+    }
+    await this.refreshLastPointer(type, childUid);
+  }
+
+  async refreshLastPointer(
     type: TrackerType,
     childUid: string,
   ): Promise<void> {
     const { collection, sub } = TRACKERS[type];
+    const path = `${collection}/${childUid}`;
+    const now0 = this.nowSec();
+    const stamps0 = {
+      "prefs.timestamp": { seconds: dbl(now0) },
+      "prefs.local_timestamp": dbl(now0),
+    };
+    const off = (r: Record<string, any>) =>
+      dbl(Number(r.offset ?? offsetMinutes(this.tz)));
+
+    // Diaper and potty share intervals but keep separate pointers.
+    if (type === "diaper") {
+      const recent = await this.db.runQuery(path, sub, [], "start", {
+        direction: "DESCENDING",
+        limit: 50,
+      });
+      const updates: Record<string, unknown> = { ...stamps0 };
+      const lastDiaper = recent.find((r) => !r.isPotty);
+      const lastPotty = recent.find((r) => r.isPotty);
+      if (lastDiaper) {
+        updates["prefs.lastDiaper"] = {
+          start: dbl(Number(lastDiaper.start)),
+          mode: (lastDiaper.mode as string) ?? "pee",
+          offset: off(lastDiaper),
+        };
+      }
+      if (lastPotty) {
+        updates["prefs.lastPotty"] = {
+          start: dbl(Number(lastPotty.start)),
+          mode: (lastPotty.mode as string) ?? "dry",
+          offset: off(lastPotty),
+        };
+      }
+      if (lastDiaper || lastPotty) await this.db.updateDoc(path, updates);
+      return;
+    }
+
+    // Activities keep one pointer per mode.
+    if (type === "activity") {
+      const updates: Record<string, unknown> = { ...stamps0 };
+      let any = false;
+      for (const [mode, field] of Object.entries(ACTIVITY_LAST_FIELD)) {
+        const rows = await this.db.runQuery(
+          path,
+          sub,
+          [{ field: "mode", op: "EQUAL", value: mode }],
+          "start",
+          { direction: "DESCENDING", limit: 1 },
+        );
+        const r = rows[0];
+        if (!r) continue;
+        any = true;
+        const entry: Record<string, unknown> = {
+          start: dbl(Number(r.start)),
+          offset: off(r),
+        };
+        if (r.duration != null) {
+          entry.duration = dbl(Number(r.duration));
+          entry.end_offset = off(r);
+        }
+        updates[`prefs.${field}`] = entry;
+      }
+      if (any) await this.db.updateDoc(path, updates);
+      return;
+    }
+
+    // Feed modes keep separate pointers; refresh each from its own newest.
+    if (type === "feed") {
+      const updates: Record<string, unknown> = { ...stamps0 };
+      let any = false;
+      for (const mode of ["breast", "bottle", "solids"]) {
+        const rows = await this.db.runQuery(
+          path,
+          sub,
+          [{ field: "mode", op: "EQUAL", value: mode }],
+          "start",
+          { direction: "DESCENDING", limit: 1 },
+        );
+        const r = rows[0];
+        if (!r) continue;
+        any = true;
+        const start = Number(r.start);
+        if (mode === "solids") {
+          const lastSolid: Record<string, unknown> = {
+            mode: "solids",
+            start: dbl(start),
+            foods: r.foods ?? {},
+            offset: off(r),
+          };
+          if (r.reactions != null) lastSolid.reactions = r.reactions;
+          if (r.notes != null) lastSolid.notes = r.notes;
+          updates["prefs.lastSolid"] = lastSolid;
+        } else if (mode === "bottle") {
+          updates["prefs.lastBottle"] = {
+            mode: "bottle",
+            start,
+            amount: dbl(Number(r.amount ?? 0)),
+            units: (r.units as string) ?? "oz",
+            bottleType: (r.bottleType as string) ?? "Formula",
+            offset: off(r),
+          };
+        } else {
+          const left = Number(r.leftDuration ?? 0);
+          const right = Number(r.rightDuration ?? 0);
+          updates["prefs.lastNursing"] = {
+            mode: "breast",
+            start,
+            duration: dbl(left + right),
+            leftDuration: dbl(left),
+            rightDuration: dbl(right),
+            offset: off(r),
+          };
+          updates["prefs.lastSide"] = {
+            start,
+            lastSide: (r.lastSide as string) ?? "left",
+          };
+        }
+      }
+      if (any) await this.db.updateDoc(path, updates);
+      return;
+    }
 
     // Growth, medicine and temperature share one subcollection, so the
     // newest surviving record of the deleted kind is a mode-filtered query;
@@ -262,7 +434,6 @@ export class Huckleberry {
     const last = newest[0];
     if (!last) return;
 
-    const path = `${collection}/${childUid}`;
     const now = this.nowSec();
     const start = Number(last.start);
     const offset = dbl(Number(last.offset ?? offsetMinutes(this.tz)));
@@ -277,18 +448,6 @@ export class Huckleberry {
         "prefs.lastSleep": {
           start,
           duration: Number(last.duration ?? 0),
-          offset,
-        },
-        ...stamps,
-      });
-      return;
-    }
-
-    if (type === "diaper") {
-      await this.db.updateDoc(path, {
-        "prefs.lastDiaper": {
-          start: dbl(start),
-          mode: (last.mode as string) ?? "pee",
           offset,
         },
         ...stamps,
@@ -343,56 +502,6 @@ export class Huckleberry {
       return;
     }
 
-    // feed: bottle, nursing and solids keep separate pointers.
-    if (last.mode === "solids") {
-      const lastSolid: Record<string, unknown> = {
-        mode: "solids",
-        start: dbl(start),
-        foods: last.foods ?? {},
-        offset,
-      };
-      if (last.reactions != null) lastSolid.reactions = last.reactions;
-      if (last.notes != null) lastSolid.notes = last.notes;
-      await this.db.updateDoc(path, {
-        "prefs.lastSolid": lastSolid,
-        ...stamps,
-      });
-      return;
-    }
-
-    if (last.mode === "bottle") {
-      await this.db.updateDoc(path, {
-        "prefs.lastBottle": {
-          mode: "bottle",
-          start,
-          amount: dbl(Number(last.amount ?? 0)),
-          units: (last.units as string) ?? "oz",
-          bottleType: (last.bottleType as string) ?? "Formula",
-          offset,
-        },
-        ...stamps,
-      });
-      return;
-    }
-
-    const left = Number(last.leftDuration ?? 0);
-    const right = Number(last.rightDuration ?? 0);
-
-    await this.db.updateDoc(path, {
-      "prefs.lastNursing": {
-        mode: "breast",
-        start,
-        duration: dbl(left + right),
-        leftDuration: dbl(left),
-        rightDuration: dbl(right),
-        offset,
-      },
-      "prefs.lastSide": {
-        start,
-        lastSide: (last.lastSide as string) ?? "left",
-      },
-      ...stamps,
-    });
   }
 }
 
@@ -407,9 +516,34 @@ export const TRACKERS = {
   // growth, told apart by their `mode` field.
   medicine: { collection: "health", sub: "data" },
   temperature: { collection: "health", sub: "data" },
+  activity: { collection: "activities", sub: "intervals" },
 } as const;
 
 export type TrackerType = keyof typeof TRACKERS;
+
+export const ACTIVITY_MODES = [
+  "bath",
+  "tummyTime",
+  "storyTime",
+  "screenTime",
+  "skinToSkin",
+  "outdoorPlay",
+  "indoorPlay",
+  "brushTeeth",
+] as const;
+
+export type ActivityMode = (typeof ACTIVITY_MODES)[number];
+
+export const ACTIVITY_LAST_FIELD: Record<ActivityMode, string> = {
+  bath: "lastBath",
+  brushTeeth: "lastBrushTeeth",
+  indoorPlay: "lastIndoorPlay",
+  outdoorPlay: "lastOutdoorPlay",
+  screenTime: "lastScreenTime",
+  skinToSkin: "lastSkinToSkin",
+  storyTime: "lastStoryTime",
+  tummyTime: "lastTummyTime",
+};
 
 /**
  * The all-false detail checkboxes the app attaches to every sleep record.

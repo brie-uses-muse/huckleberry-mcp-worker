@@ -23,6 +23,8 @@ import { registerSolidsTools } from "./tools/solids";
 import { registerPumpTools } from "./tools/pump";
 import { registerHealthTools } from "./tools/health";
 import { registerRecordTools } from "./tools/records";
+import { registerActivityTools } from "./tools/activity";
+import { registerTimerTools } from "./tools/timers";
 
 export interface Env {
   HUCKLEBERRY_EMAIL: string;
@@ -90,6 +92,8 @@ function buildServer(env: Env): McpServer {
   registerSolidsTools(server, hb);
   registerPumpTools(server, hb);
   registerHealthTools(server, hb);
+  registerActivityTools(server, hb);
+  registerTimerTools(server, hb);
   registerRecordTools(server, hb);
 
   return server;

@@ -7,6 +7,19 @@ import { ok } from "./util";
 
 const SIDE = z.enum(["left", "right"]);
 
+// Exact stored strings from the reference BottleType literal. "Mixed" is not
+// in that literal but existing records/tools used it, so it stays accepted.
+export const BOTTLE_TYPES = [
+  "Formula",
+  "Breast Milk",
+  "Mixed",
+  "Cow Milk",
+  "Goat Milk",
+  "Soy Milk",
+  "Tube Feeding",
+  "Other",
+] as const;
+
 export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
   server.registerTool(
     "log_bottle_feeding",
@@ -17,16 +30,17 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
         child_uid: z.string(),
         amount: z.number().positive(),
         bottle_type: z
-          .enum(["Formula", "Breast Milk", "Mixed"])
+          .enum(BOTTLE_TYPES)
           .default("Formula"),
         units: z.enum(["oz", "ml"]).default("oz"),
+        notes: z.string().optional(),
         timestamp: z
           .string()
           .optional()
           .describe("ISO datetime; defaults to now"),
       }),
     },
-    async ({ child_uid, amount, bottle_type, units, timestamp }) => {
+    async ({ child_uid, amount, bottle_type, units, notes, timestamp }) => {
       await hb.validateChild(child_uid);
 
       const now = hb.nowSec();
@@ -34,6 +48,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
       const id = intervalId(now * 1000);
 
       await hb.db.setDoc(`feed/${child_uid}/intervals/${id}`, {
+        ...(notes ? { notes } : {}),
         mode: "bottle",
         start: feedTs,
         amount: dbl(amount),
@@ -83,6 +98,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
         right_duration_minutes: z.number().optional(),
         end_time: z.string().optional(),
         last_side: SIDE.optional(),
+        notes: z.string().optional(),
       }),
     },
     async ({
@@ -92,6 +108,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
       right_duration_minutes,
       end_time,
       last_side,
+      notes,
     }) => {
       await hb.validateChild(child_uid);
 
@@ -140,6 +157,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
       const totalSec = leftSec + rightSec;
 
       await hb.db.setDoc(`feed/${child_uid}/intervals/${id}`, {
+        ...(notes ? { notes } : {}),
         mode: "breast",
         start: startTs,
         lastSide: side,
@@ -181,9 +199,9 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
     "start_breastfeeding",
     {
       description: "Begin a breastfeeding timer on the given side.",
-      inputSchema: z.object({ child_uid: z.string(), side: SIDE }),
+      inputSchema: z.object({ child_uid: z.string(), side: SIDE, notes: z.string().optional() }),
     },
-    async ({ child_uid, side }) => {
+    async ({ child_uid, side, notes }) => {
       await hb.validateChild(child_uid);
 
       const now = hb.nowSec();
@@ -201,6 +219,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
           rightDuration: dbl(0),
           lastSide: "left",
           activeSide: side,
+          ...(notes ? { notes } : {}),
         },
       });
 
@@ -365,10 +384,11 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
     "complete_feeding",
     {
       description:
-        "Complete the active feeding session and save it to the child's history.",
-      inputSchema: z.object({ child_uid: z.string() }),
+        "Complete the active feeding session and save it to the child's history. " +
+        "An optional note is saved on the record; a note set at start is kept if none is given here.",
+      inputSchema: z.object({ child_uid: z.string(), notes: z.string().optional() }),
     },
-    async ({ child_uid }) => {
+    async ({ child_uid, notes }) => {
       await hb.validateChild(child_uid);
 
       const timer = await hb.getTimer("feed", child_uid);
@@ -403,7 +423,9 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
 
       const id = intervalId(now * 1000);
 
+      const finalNotes = notes ?? (timer.notes as string | undefined);
       await hb.db.setDoc(`feed/${child_uid}/intervals/${id}`, {
+        ...(finalNotes ? { notes: finalNotes } : {}),
         mode: "breast",
         start: feedStart,
         lastSide,
@@ -423,6 +445,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
         "timer.leftDuration": DELETE_FIELD,
         "timer.rightDuration": DELETE_FIELD,
         "timer.activeSide": DELETE_FIELD,
+        "timer.notes": DELETE_FIELD,
         "prefs.lastNursing": {
           mode: "breast",
           start: dbl(feedStart),
@@ -518,6 +541,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
           mode: (i.mode as string) ?? "breast",
           left_duration_minutes: Math.floor(left / 60),
           right_duration_minutes: Math.floor(right / 60),
+          notes: (i.notes as string) || null,
           is_multi_entry: i.__multi,
         };
 
@@ -539,7 +563,6 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
 
           const reactions = i.reactions as Record<string, any> | undefined;
           row.reactions = reactions ? Object.keys(reactions) : [];
-          row.notes = (i.notes as string) || null;
         }
 
         return row;

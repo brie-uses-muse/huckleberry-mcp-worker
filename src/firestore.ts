@@ -365,6 +365,44 @@ export class FirestoreClient {
   }
 
   /**
+   * Targeted updates addressed by explicit field-path segment arrays, for
+   * paths whose segments are not bare identifiers (batched-entry keys).
+   * Segment arrays avoid the dotted-string ambiguity in updateDoc.
+   */
+  async updateDocSegments(
+    path: string,
+    updates: Array<{
+      segments: string[];
+      value: FieldValue | typeof DELETE_FIELD;
+    }>,
+  ): Promise<void> {
+    const mask = updates
+      .map(
+        (u) =>
+          `updateMask.fieldPaths=${encodeURIComponent(
+            u.segments.map(escapeFieldPathSegment).join("."),
+          )}`,
+      )
+      .join("&");
+
+    const root: Record<string, any> = {};
+    for (const { segments, value } of updates) {
+      if (value === DELETE_FIELD) continue;
+      let cursor = root;
+      for (let i = 0; i < segments.length - 1; i++) {
+        if (!(segments[i] in cursor)) cursor[segments[i]] = {};
+        cursor = cursor[segments[i]];
+      }
+      cursor[segments[segments.length - 1]] = value;
+    }
+
+    await this.request(`${FIRESTORE_BASE}/${path}?${mask}`, {
+      method: "PATCH",
+      body: JSON.stringify({ fields: encodeFields(root) }),
+    });
+  }
+
+  /**
    * Run a structured query against a subcollection of `parentPath`.
    */
   async runQuery(
