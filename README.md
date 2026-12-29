@@ -16,7 +16,9 @@ client to log a nap.
 
 ## Tools
 
-All 23 tools from the Python server are implemented, plus `delete_record`.
+All 23 tools from the Python server are implemented, plus `delete_record`,
+and solids, pumping, medicine and temperature tools ported from
+[`Woyken/py-huckleberry-api`](https://github.com/Woyken/py-huckleberry-api).
 
 | Area | Tools |
 | --- | --- |
@@ -25,6 +27,10 @@ All 23 tools from the Python server are implemented, plus `delete_record`.
 | Feeding | `log_breastfeeding`, `log_bottle_feeding`, `start_breastfeeding`, `pause_feeding`, `resume_feeding`, `switch_feeding_side`, `complete_feeding`, `cancel_feeding`, `get_feeding_history` |
 | Diaper | `log_diaper`, `get_diaper_history` |
 | Growth | `log_growth`, `get_latest_growth`, `get_growth_history` |
+| Solids | `list_solids_curated_foods`, `list_solids_custom_foods`, `create_solids_custom_food`, `log_solids`, `get_solids_history` |
+| Pumping | `log_pump`, `start_pump`, `pause_pump`, `resume_pump`, `complete_pump`, `cancel_pump`, `get_pump_history` |
+| Medicine | `list_medicine_types`, `create_medicine_type`, `log_medicine`, `get_medicine_history` |
+| Temperature | `log_temperature`, `get_temperature_history` |
 | Records | `delete_record` |
 
 Every history tool reports each record's `interval_id`, which is what
@@ -188,8 +194,6 @@ a record that no longer exists.
 
 - **Deletes are permanent.** There is no undo. Confirm with a history query
   before calling `delete_record`.
-- **Solids are read-only.** `get_feeding_history` reports solids entries with
-  their food names and reactions, but there is no tool to create one.
 - **`start_sleep` does not guard against an already-running timer.** The Python
   server documented that it would fail in that case but never checked; the
   behaviour is preserved here rather than silently changed.

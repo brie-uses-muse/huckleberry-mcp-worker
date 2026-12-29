@@ -7,7 +7,9 @@
  *   sleep/{childUid}                 -> { timer, prefs }, intervals/{id}
  *   feed/{childUid}                  -> { timer, prefs }, intervals/{id}
  *   diaper/{childUid}                -> { prefs },        intervals/{id}
- *   health/{childUid}                -> { prefs },        data/{id}
+ *   health/{childUid}                -> { prefs },        data/{id}, types/{id}
+ *   pump/{childUid}                  -> { timer, prefs }, intervals/{id}
+ *   types/{childUid}                 -> { available_types }, custom/{id}
  *
  * Durations and timestamps in interval documents are seconds.
  */
@@ -241,10 +243,18 @@ export class Huckleberry {
   ): Promise<void> {
     const { collection, sub } = TRACKERS[type];
 
+    // Growth, medicine and temperature share one subcollection, so the
+    // newest surviving record of the deleted kind is a mode-filtered query;
+    // an unfiltered one could repoint at a record of a different kind.
+    const modeFilter: StructuredFilter[] =
+      type === "growth" || type === "medicine" || type === "temperature"
+        ? [{ field: "mode", op: "EQUAL", value: type === "medicine" ? "medication" : type }]
+        : [];
+
     const newest = await this.db.runQuery(
       `${collection}/${childUid}`,
       sub,
-      [],
+      modeFilter,
       "start",
       { direction: "DESCENDING", limit: 1 },
     );
@@ -295,7 +305,61 @@ export class Huckleberry {
       return;
     }
 
-    // feed: bottle and nursing keep separate pointers.
+    if (type === "pump") {
+      const lastPump: Record<string, unknown> = {
+        start: dbl(start),
+        entryMode: (last.entryMode as string) ?? "total",
+        leftAmount: dbl(Number(last.leftAmount ?? 0)),
+        rightAmount: dbl(Number(last.rightAmount ?? 0)),
+        units: (last.units as string) ?? "ml",
+        offset,
+      };
+      if (last.duration != null) {
+        lastPump.duration = dbl(Number(last.duration));
+      }
+      await this.db.updateDoc(path, {
+        "prefs.lastPump": lastPump,
+        ...stamps,
+      });
+      return;
+    }
+
+    if (type === "medicine" || type === "temperature") {
+      // The last* summary is the history row plus its document id and the
+      // health metadata fields; rebuild it the way the log tools write it.
+      const { __id, ...entry } = last;
+      const summary: Record<string, unknown> = {
+        ...entry,
+        _id: __id,
+        type: "health",
+        multientry_key: null,
+      };
+      if (type === "medicine") summary.isNight = false;
+      await this.db.updateDoc(path, {
+        [type === "medicine" ? "prefs.lastMedication" : "prefs.lastTemperature"]:
+          summary,
+        ...stamps,
+      });
+      return;
+    }
+
+    // feed: bottle, nursing and solids keep separate pointers.
+    if (last.mode === "solids") {
+      const lastSolid: Record<string, unknown> = {
+        mode: "solids",
+        start: dbl(start),
+        foods: last.foods ?? {},
+        offset,
+      };
+      if (last.reactions != null) lastSolid.reactions = last.reactions;
+      if (last.notes != null) lastSolid.notes = last.notes;
+      await this.db.updateDoc(path, {
+        "prefs.lastSolid": lastSolid,
+        ...stamps,
+      });
+      return;
+    }
+
     if (last.mode === "bottle") {
       await this.db.updateDoc(path, {
         "prefs.lastBottle": {
@@ -338,6 +402,11 @@ export const TRACKERS = {
   feed: { collection: "feed", sub: "intervals" },
   diaper: { collection: "diaper", sub: "intervals" },
   growth: { collection: "health", sub: "data" },
+  pump: { collection: "pump", sub: "intervals" },
+  // Medicine and temperature rows share the health `data` subcollection with
+  // growth, told apart by their `mode` field.
+  medicine: { collection: "health", sub: "data" },
+  temperature: { collection: "health", sub: "data" },
 } as const;
 
 export type TrackerType = keyof typeof TRACKERS;

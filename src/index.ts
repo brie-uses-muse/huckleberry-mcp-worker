@@ -19,6 +19,9 @@ import { registerSleepTools } from "./tools/sleep";
 import { registerFeedingTools } from "./tools/feeding";
 import { registerDiaperTools } from "./tools/diaper";
 import { registerGrowthTools } from "./tools/growth";
+import { registerSolidsTools } from "./tools/solids";
+import { registerPumpTools } from "./tools/pump";
+import { registerHealthTools } from "./tools/health";
 import { registerRecordTools } from "./tools/records";
 
 export interface Env {
@@ -84,6 +87,9 @@ function buildServer(env: Env): McpServer {
   registerFeedingTools(server, hb);
   registerDiaperTools(server, hb);
   registerGrowthTools(server, hb);
+  registerSolidsTools(server, hb);
+  registerPumpTools(server, hb);
+  registerHealthTools(server, hb);
   registerRecordTools(server, hb);
 
   return server;

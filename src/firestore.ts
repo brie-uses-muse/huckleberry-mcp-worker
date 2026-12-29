@@ -441,6 +441,31 @@ export class FirestoreClient {
       }));
   }
 
+  /**
+   * Download a JSON object from Firebase Storage, authenticated as the user.
+   * The curated solids food catalog lives there (`foods/fooddb.json` in the
+   * `simpleintervals.appspot.com` bucket), not in Firestore.
+   */
+  async getStorageJson(bucket: string, object: string): Promise<unknown> {
+    await this.ensureAuth();
+
+    const url =
+      `https://firebasestorage.googleapis.com/v0/b/${bucket}` +
+      `/o/${encodeURIComponent(object)}?alt=media`;
+
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${this.idToken}` },
+    });
+
+    if (!res.ok) {
+      throw new Error(
+        `Firebase Storage download failed (${res.status}): ${await res.text()}`,
+      );
+    }
+
+    return res.json();
+  }
+
   /** Permanently remove a document. */
   async deleteDoc(path: string): Promise<void> {
     await this.ensureAuth();
