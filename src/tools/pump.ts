@@ -236,6 +236,10 @@ export function registerPumpTools(server: McpServer, hb: Huckleberry) {
           return ok({
             success: false,
             message: "Pump timer is already active; ignoring start request",
+            start_time:
+              timer.startTime != null
+                ? timestampToLocalIso(Number(timer.startTime) / 1000, hb.tz)
+                : null,
             timestamp: timestampToLocalIso(now, hb.tz),
           });
         }

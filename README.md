@@ -228,10 +228,13 @@ edit, per feed mode, diaper vs potty, and activity mode.
 - **Deletes are permanent.** There is no undo. Confirm with a history query
   before calling `delete_record`. `update_record` is likewise immediate;
   it only accepts whitelisted fields per record kind.
-- **Timers do not all guard against doubles.** Check `get_timer_status`
-  before starting a timer; starting a second sleep/feed/pump timer can
-  overwrite the running one. Activity timers do guard: a second mode
-  requires `switch_activity`.
+- **Timer starts guard against doubles.** `start_sleep`,
+  `start_breastfeeding`, `start_pump`, and `start_activity` accept an
+  optional `start_time` to backdate a start. If that timer is already
+  active, `start_time` moves its start (details and banked durations are
+  preserved) and without `start_time` the running timer is left untouched
+  and reported as already active. A second activity mode still requires
+  `switch_activity`.
 - **Secondary caregiver accounts see no children** through this backend
   path; the Worker secrets need the main account that owns the child
   profiles.

@@ -198,13 +198,83 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
   server.registerTool(
     "start_breastfeeding",
     {
-      description: "Begin a breastfeeding timer on the given side.",
-      inputSchema: z.object({ child_uid: z.string(), side: SIDE, notes: z.string().optional() }),
+      description:
+        "Begin a breastfeeding timer on the given side. Optional " +
+        "start_time backdates the session start. If a session is already " +
+        "active, start_time shifts its start (banked per-side durations " +
+        "are kept) and without start_time it is left untouched.",
+      inputSchema: z.object({
+        child_uid: z.string(),
+        side: SIDE,
+        start_time: z
+          .string()
+          .optional()
+          .describe(
+            'Session start in ISO format. Naive values are read in the configured timezone; defaults to now.',
+          ),
+        notes: z.string().optional(),
+      }),
     },
-    async ({ child_uid, side, notes }) => {
+    async ({ child_uid, side, start_time, notes }) => {
       await hb.validateChild(child_uid);
 
       const now = hb.nowSec();
+      const requestedStart =
+        start_time != null ? isoToTimestamp(start_time, hb.tz) : undefined;
+      const timer = await hb.getTimer("feed", child_uid);
+
+      if (timer?.active) {
+        const previousStart = Number(
+          timer.feedStartTime ?? timer.timerStartTime ?? requestedStart ?? now,
+        );
+
+        if (requestedStart == null) {
+          if (notes != null) {
+            await hb.db.updateDoc(`feed/${child_uid}`, {
+              "timer.notes": notes,
+              "timer.timestamp": { seconds: dbl(now) },
+              "timer.local_timestamp": dbl(now),
+            });
+          }
+          return ok({
+            success: false,
+            message:
+              "Breastfeeding timer is already active; ignoring start request" +
+              (notes != null ? " (note updated)" : ""),
+            side: timer.activeSide ?? timer.lastSide ?? null,
+            start_time: timestampToLocalIso(previousStart, hb.tz),
+            timestamp: timestampToLocalIso(now, hb.tz),
+          });
+        }
+
+        // Reference semantics: shift the current segment by the same delta
+        // as the session start, unless that would push a running segment
+        // past now, in which case its start stays put.
+        const shift = requestedStart - previousStart;
+        let segmentStart = Number(timer.timerStartTime ?? previousStart) + shift;
+        if (!timer.paused && segmentStart > now) {
+          segmentStart = Number(timer.timerStartTime ?? previousStart);
+        }
+
+        const updates: Record<string, unknown> = {
+          "timer.feedStartTime": dbl(requestedStart),
+          "timer.timerStartTime": dbl(segmentStart),
+          "timer.timestamp": { seconds: dbl(now) },
+          "timer.local_timestamp": dbl(now),
+        };
+        if (notes != null) updates["timer.notes"] = notes;
+        await hb.db.updateDoc(`feed/${child_uid}`, updates);
+
+        return ok({
+          success: true,
+          message: `Breastfeeding timer start moved for child ${child_uid}`,
+          side: timer.activeSide ?? timer.lastSide ?? null,
+          start_time: timestampToLocalIso(requestedStart, hb.tz),
+          timestamp: timestampToLocalIso(now, hb.tz),
+        });
+      }
+
+      const start = requestedStart ?? now;
 
       await hb.db.mergeDoc(`feed/${child_uid}`, {
         timer: {
@@ -212,8 +282,8 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
           paused: false,
           timestamp: { seconds: dbl(now) },
           local_timestamp: dbl(now),
-          feedStartTime: dbl(now),
-          timerStartTime: dbl(now),
+          feedStartTime: dbl(start),
+          timerStartTime: dbl(start),
           uuid: shortId(),
           leftDuration: dbl(0),
           rightDuration: dbl(0),
@@ -227,6 +297,7 @@ export function registerFeedingTools(server: McpServer, hb: Huckleberry) {
         success: true,
         message: `Breastfeeding started on ${side} side for child ${child_uid}`,
         side,
+        start_time: timestampToLocalIso(start, hb.tz),
         timestamp: timestampToLocalIso(now, hb.tz),
       });
     },

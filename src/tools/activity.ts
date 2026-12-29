@@ -249,13 +249,27 @@ export function registerActivityTools(server: McpServer, hb: Huckleberry) {
         : undefined;
 
       if (active === mode) {
+        const timer = timerOf(doc, mode)!;
         if (requestedMs == null) {
+          if (notes != null) {
+            await hb.db.updateDoc(`activities/${child_uid}`, {
+              [`timer.${mode}.notes`]: notes,
+              [`timer.${mode}.timestamp`]: { seconds: dbl(now) },
+              [`timer.${mode}.local_timestamp`]: dbl(now),
+            });
+          }
           return ok({
             success: false,
-            message: `${mode} timer is already running`,
+            message:
+              `${mode} timer is already running; ignoring start request` +
+              (notes != null ? " (note updated)" : ""),
+            mode,
+            start_time:
+              timer.startTime != null
+                ? timestampToLocalIso(Number(timer.startTime) / 1000, hb.tz)
+                : null,
           });
         }
-        const timer = timerOf(doc, mode)!;
         if (timer.paused && timer.endTime != null && requestedMs > Number(timer.endTime)) {
           throw new Error("start_time must not be after the paused activity end time");
         }

@@ -93,16 +93,95 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
     {
       description:
         "Begin a sleep tracking session (starts the timer for this child). " +
-        "An optional note is stored on the timer and carried into the saved record on complete.",
+        "Optional start_time backdates the start. If a timer is already " +
+        "active, start_time moves its start (preserving its details) and " +
+        "without start_time the running timer is left untouched. An " +
+        "optional note is stored on the timer and carried into the saved " +
+        "record on complete.",
       inputSchema: z.object({
         child_uid: z.string(),
+        start_time: z
+          .string()
+          .optional()
+          .describe(
+            'Sleep start in ISO format, e.g. "2026-08-17T19:33:00". Naive values are read in the configured timezone; defaults to now.',
+          ),
         notes: z.string().optional().describe("Free-text note for this sleep"),
       }),
     },
-    async ({ child_uid, notes }) => {
+    async ({ child_uid, start_time, notes }) => {
       await hb.validateChild(child_uid);
 
       const now = hb.nowSec();
+      const requestedStartMs =
+        start_time != null ? isoToTimestamp(start_time, hb.tz) * 1000 : undefined;
+      const timer = await hb.getTimer("sleep", child_uid);
+
+      if (timer?.active) {
+        const currentStartMs =
+          timer.timerStartTime != null
+            ? Number(timer.timerStartTime)
+            : timer.timestamp?.seconds != null
+              ? Number(timer.timestamp.seconds) * 1000
+              : undefined;
+
+        if (requestedStartMs == null) {
+          // Leave the running timer alone; only a note may be merged in.
+          if (notes != null) {
+            await hb.db.updateDoc(`sleep/${child_uid}`, {
+              "timer.details": {
+                ...(timer.details ?? emptySleepDetails()),
+                notes,
+              },
+              "timer.timestamp": { seconds: dbl(now) },
+              "timer.local_timestamp": dbl(now),
+            });
+          }
+          return ok({
+            success: false,
+            message:
+              "Sleep timer is already active; ignoring start request" +
+              (notes != null ? " (note updated)" : ""),
+            start_time:
+              currentStartMs != null
+                ? timestampToLocalIso(currentStartMs / 1000, hb.tz)
+                : null,
+            timestamp: timestampToLocalIso(now, hb.tz),
+          });
+        }
+
+        if (
+          timer.paused &&
+          timer.timerEndTime != null &&
+          requestedStartMs > Number(timer.timerEndTime)
+        ) {
+          throw new Error(
+            "start_time must not be after the paused sleep end time",
+          );
+        }
+
+        const updates: Record<string, unknown> = {
+          "timer.timerStartTime": dbl(requestedStartMs),
+          "timer.timestamp": { seconds: dbl(now) },
+          "timer.local_timestamp": dbl(now),
+        };
+        if (notes != null) {
+          updates["timer.details"] = {
+            ...(timer.details ?? emptySleepDetails()),
+            notes,
+          };
+        }
+        await hb.db.updateDoc(`sleep/${child_uid}`, updates);
+
+        return ok({
+          success: true,
+          message: `Sleep timer start moved for child ${child_uid}`,
+          start_time: timestampToLocalIso(requestedStartMs / 1000, hb.tz),
+          timestamp: timestampToLocalIso(now, hb.tz),
+        });
+      }
+
+      const startMs = requestedStartMs ?? now * 1000;
 
       await hb.db.mergeDoc(`sleep/${child_uid}`, {
         timer: {
@@ -110,7 +189,7 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
           paused: false,
           timestamp: { seconds: dbl(now) },
           local_timestamp: dbl(now),
-          timerStartTime: dbl(now * 1000),
+          timerStartTime: dbl(startMs),
           uuid: shortId(),
           details: emptySleepDetails(notes),
         },
@@ -119,6 +198,7 @@ export function registerSleepTools(server: McpServer, hb: Huckleberry) {
       return ok({
         success: true,
         message: `Sleep tracking started for child ${child_uid}`,
+        start_time: timestampToLocalIso(startMs / 1000, hb.tz),
         timestamp: timestampToLocalIso(now, hb.tz),
       });
     },
